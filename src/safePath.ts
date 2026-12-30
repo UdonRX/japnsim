@@ -1,0 +1,1 @@
+export function isSafeProjectPath(path: string): boolean { return path.length > 0 && !path.startsWith("/") && !path.split("/").includes("..") && !path.includes("\\") && !path.includes("\0"); }

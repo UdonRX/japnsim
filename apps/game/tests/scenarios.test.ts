@@ -1,0 +1,11 @@
+import {expect,it,describe} from 'vitest';
+import {createWorld} from '../src/simulation/world';
+import {advance,audit,worldHash} from '../src/simulation/engine';
+describe('Phase 2-3 scenario gates',()=>{
+ it('normal workers commute on each weekday rather than merely once',()=>{const w=createWorld(314159);w.economy.growth=false;const initial=w.residents.filter(r=>r.work!==null).map(r=>r.id);advance(w,7*1440);const workers=w.residents.filter(r=>initial.includes(r.id));const success=workers.filter(r=>(r.workDays??0)>=5&&(r.returnDays??0)>=5).length;console.log('work & return 5/5',success,workers.length);expect(success/workers.length).toBeGreaterThanOrEqual(.95);expect(audit(w)).toEqual([])},10000);
+ it('tracks directional relationship and history',()=>{const w=createWorld(17);advance(w,4320);const ties=w.relations.filter(x=>x.count>1);expect(ties.length).toBeGreaterThan(5);expect(ties.some(x=>x.closenessA!==x.closenessB)).toBe(true);expect(ties.every(x=>x.history.length<=16)).toBe(true);expect(audit(w)).toEqual([])},10000);
+ it('demand-driven growth over 30 days remains balanced',()=>{const w=createWorld(314159);const start=w.buildings.length;for(let i=0;i<30;i++)advance(w,1440);console.log('30-day scenario',w.residents.filter(r=>r.active).length,'residents',w.buildings.length-start,'new buildings',w.economy.city,'city cash');expect(audit(w)).toEqual([]);expect(w.residents.filter(r=>r.active).length).toBeGreaterThan(50);expect(w.buildings.length).toBeGreaterThan(start);expect(w.events.some(e=>e.type==='growth')).toBe(true)},25000);
+ it('growth cannot overspend or place a duplicate site',()=>{const w=createWorld();w.economy.city=0;w.economy.external+=240000;w.economy.growth=false;const count=w.buildings.length;advance(w,1440);expect(w.buildings.length).toBe(count);expect(audit(w)).toEqual([])});
+ it('an intentionally damaged economic or need state is detected',()=>{const w=createWorld();w.residents[0].needs.hunger=20000;w.economy.city--;expect(audit(w)).toEqual(expect.arrayContaining([expect.stringContaining('欲求異常'),expect.stringContaining('経済台帳差額')]))});
+});
+it('ten different seeds maintain references and accounting after one day',()=>{for(let seed=1;seed<=10;seed++){const w=createWorld(seed);advance(w,1440);expect(audit(w),String(seed)).toEqual([])}},20000);

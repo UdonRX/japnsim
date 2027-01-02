@@ -6,6 +6,8 @@ import {actionName} from './simulation/engine';
 import {day,formatTime,offlineMinutes} from './simulation/core';
 import {canBuild,cost,isRoad,kindName,point} from './simulation/map';
 import {makeSave,readSaves,validSave,writeSave} from './persistence';
+import {createSession} from './simulation/session';
+import type {EngineMessage} from './simulation/session';
 import type {Save} from './persistence';
 const colors={home:'#dfc5a0',work:'#a6b5ac',shop:'#ca8d6c',park:'#78966b',civic:'#d1c5a3'};
 const icons={home:'⌂',work:'▥',shop:'●',park:'✿',civic:'▦'};
@@ -54,19 +56,20 @@ function ResidentSheet({w,r,onSelect}:{w:World;r:Resident;onSelect:(id:number)=>
 }
 export default function App(){
  const [w,setW]=useState<World|null>(null),[speed,setSpeed]=useState(3),[ready,setReady]=useState(false),[panel,setPanel]=useState<Panel>(null),[selected,setSelected]=useState<number|null>(null),[buildKind,setBuildKind]=useState<BuildingKind|null>(null),[note,setNote]=useState(''),[busy,setBusy]=useState(false),[errors,setErrors]=useState<string[]>([]),[q,setQ]=useState(''),[seed,setSeed]=useState('314159'),[progress,setProgress]=useState(''),[view,setView]=useState<'2d'|'3d'>('2d'),[cameraMode,setCameraMode]=useState<CameraMode>('overview');
- const worker=useRef<Worker|null>(null),latest=useRef<World|null>(null),speedRef=useRef(3),pending=useRef(false),catchup=useRef(0),starting=useRef(true),hiddenAt=useRef<number|null>(null),catching=useRef(false);
- const post=(m:Record<string,unknown>)=>{worker.current?.postMessage(m);pending.current=true};
+ const worker=useRef<{postMessage:(m:EngineMessage)=>void;terminate:()=>void}|null>(null),lastCommand=useRef<EngineMessage|null>(null),latest=useRef<World|null>(null),speedRef=useRef(3),pending=useRef(false),catchup=useRef(0),starting=useRef(true),hiddenAt=useRef<number|null>(null),catching=useRef(false);
+ const post=(m:EngineMessage)=>{lastCommand.current=m;pending.current=true;worker.current?.postMessage(m)};
  const save=async(announce=false)=>{if(!latest.current)return;try{await writeSave(makeSave(latest.current,speedRef.current));if(announce)setNote('保存しました')}catch{setNote('保存できませんでした。バックアップをダウンロードしてください。')}};
  useEffect(()=>{
-  const engine=new Worker(new URL('./simulation/worker.ts',import.meta.url),{type:'module'});worker.current=engine;
-  engine.onmessage=(ev)=>{const m=ev.data;pending.current=false;if(m.type==='error'){setNote(m.message);setBusy(false);setProgress('');return}latest.current=m.world;setW(m.world);setErrors(m.errors);if(m.note)setNote(m.note);
+  let stopped=false;let fallback=false;const receive=(m:ReturnType<ReturnType<typeof createSession>>)=>{if(stopped)return;lastCommand.current=null;pending.current=false;if(m.type==='error'){setNote(m.message);setBusy(false);setProgress('');return}latest.current=m.world;setW(m.world);setErrors(m.errors);if(m.note)setNote(m.note);
    if(catchup.current>0){catching.current=true;const amount=Math.min(180,catchup.current);catchup.current-=amount;setProgress('放置時間を計算中… 残り '+Math.ceil(catchup.current/60)+'時間');post({type:'advance',minutes:amount})}
    else{if(starting.current){starting.current=false;setReady(true);setProgress('');setBusy(false);void save()}if(catching.current){catching.current=false;setProgress('');void save();setNote('放置時間を反映しました')}setBusy(false);if(document.hidden)void save()}
   };
+  const local=()=>{if(fallback||stopped)return;fallback=true;worker.current?.terminate();const run=createSession();worker.current={postMessage:m=>{const copy=structuredClone(m);setTimeout(()=>{if(!stopped)receive(structuredClone(run(copy)))},0)},terminate:()=>{}};const prev=latest.current;if(prev)run({type:'load',world:structuredClone(prev)});if(lastCommand.current)worker.current.postMessage(lastCommand.current);setNote('端末互換モードで実行中');};
+  try{const engine=new Worker(new URL('./simulation/worker.ts',import.meta.url),{type:'module'});worker.current=engine;engine.onmessage=ev=>receive(ev.data);engine.onerror=e=>{e.preventDefault();local()};engine.onmessageerror=()=>local()}catch{local()}
   (async()=>{try{const saves=await readSaves();const s=saves[0];if(s){catchup.current=offlineMinutes(s.savedAt,Date.now(),s.speed);if(catchup.current){setBusy(true);setProgress('放置時間を計算中…')}setSpeed(s.speed);speedRef.current=s.speed;post({type:'load',world:s.world})}else post({type:'new',seed:314159})}catch{post({type:'new',seed:314159});setNote('端末の保存領域が使えません。')}})();
   const onHide=()=>{if(document.hidden){hiddenAt.current=Date.now();void save()}else if(hiddenAt.current!==null){const minutes=offlineMinutes(hiddenAt.current,Date.now(),speedRef.current);hiddenAt.current=null;if(minutes>0){catchup.current=minutes;setBusy(true);setProgress('放置時間を計算中…');if(!pending.current)post({type:'snapshot'})}}};
   document.addEventListener('visibilitychange',onHide);
-  return()=>{document.removeEventListener('visibilitychange',onHide);engine.terminate()}
+  return()=>{stopped=true;document.removeEventListener('visibilitychange',onHide);worker.current?.terminate()}
  },[]);
  useEffect(()=>{speedRef.current=speed},[speed]);
  useEffect(()=>{if(!ready)return;const t=setInterval(()=>{if(!document.hidden&&!pending.current&&speedRef.current>0){post({type:'advance',minutes:speedRef.current})}},1000);const s=setInterval(()=>void save(),30000);return()=>{clearInterval(t);clearInterval(s)}},[ready]);

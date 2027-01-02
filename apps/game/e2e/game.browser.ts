@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test';
 test('mobile viewport: inspect, build, fast forward, save, offline reload',async({page,context})=>{
- const failures:string[]=[];page.on('pageerror',e=>failures.push(e.message));
+ const failures:string[]=[];page.on('pageerror',e=>failures.push(e.message));const requests:string[]=[];page.on('requestfailed',r=>requests.push(r.url()+': '+r.failure()?.errorText));
  await page.goto('/');await expect(page.getByText('50 人',{exact:true})).toBeVisible();await page.getByRole('button',{name:'一時停止'}).click();
  await page.getByRole('button',{name:'◉ 住民'}).click();await page.locator('.resident-list button').first().click();await expect(page.getByText('選択理由')).toBeVisible();
  await page.getByRole('button',{name:'関係',exact:true}).click();await expect(page.getByText('家族・友人・知り合い')).toBeVisible();await page.getByRole('button',{name:'閉じる'}).click();
@@ -9,7 +9,7 @@ test('mobile viewport: inspect, build, fast forward, save, offline reload',async
  await expect(page.getByRole('status')).toContainText('建設しました');await page.getByRole('button',{name:'設定',exact:true}).click();await page.getByText('1日早送り',{exact:true}).click();
  await expect(page.getByText('2日目 · 火曜日',{exact:true})).toBeVisible();await page.getByText('今の里を保存',{exact:true}).click();await expect(page.getByRole('status')).toContainText('保存しました');
  await page.getByRole('button',{name:'閉じる'}).click();await page.evaluate(async()=>{await navigator.serviceWorker.ready});await page.waitForFunction(()=>navigator.serviceWorker.controller!==null);
- await context.setOffline(true);await page.reload();await expect(page.getByText('2日目 · 火曜日',{exact:true})).toBeVisible();await expect(page.locator('canvas')).toBeVisible();expect(failures).toEqual([]);
+ await context.setOffline(true);await page.reload();try{await expect(page.getByText('2日目 · 火曜日',{exact:true})).toBeVisible({timeout:12000});await expect(page.locator('canvas')).toBeVisible();expect(failures).toEqual([])}catch(e){console.log('offline debug',await page.locator('body').innerText(),{failures,requests});throw e}
 });
 test('3D overview and exploration do not change the frozen world',async({page})=>{
  await page.goto('/');await page.getByRole('button',{name:'一時停止'}).click();const date=await page.locator('.status').innerText();

@@ -1,0 +1,29 @@
+name: Kurashi game CI
+on:
+  push:
+    branches: [main, "game/**"]
+    paths: ["apps/game/**", ".github/workflows/game-ci.yml"]
+  pull_request:
+    paths: ["apps/game/**", ".github/workflows/game-ci.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/game
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/game/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build

@@ -1,4 +1,7 @@
-import {createSession} from './session';
+import {createSession,processEngineMessage} from './session';
 import type {EngineMessage} from './session';
 const run=createSession();
-self.onmessage=(ev:MessageEvent<EngineMessage>)=>self.postMessage(run(ev.data));
+let queue=Promise.resolve();
+self.onmessage=(ev:MessageEvent<EngineMessage>)=>{
+ const m=ev.data;queue=queue.then(async()=>{self.postMessage(await processEngineMessage(run,m))});
+};

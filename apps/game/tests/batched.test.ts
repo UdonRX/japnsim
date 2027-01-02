@@ -1,0 +1,6 @@
+import {test,expect} from 'vitest';
+import {createWorld} from '../src/simulation/world';
+import {advanceBatched,step,worldHash,audit,construct} from '../src/simulation/engine';
+test('exact event batching matches each one-minute reference tick over seven days',()=>{const a=createWorld(42),b=createWorld(42);for(let day=0;day<7;day++){for(let i=0;i<1440;i++)step(a);advanceBatched(b,1440);expect(worldHash(b),'day '+day).toBe(worldHash(a))}expect(audit(b)).toEqual([])});
+test('arbitrary boundaries, save restore and mixed event batches are bit-identical',()=>{const a=createWorld(77,150),b=createWorld(77,150);a.economy.growth=b.economy.growth=false;for(const amount of [1,7,20,53,719,3,1440,333]){for(let i=0;i<amount;i++)step(a);advanceBatched(b,amount);expect(worldHash(b),'tick '+a.tick).toBe(worldHash(a))}const restored=JSON.parse(JSON.stringify(b));advanceBatched(restored,177);for(let i=0;i<177;i++)step(a);expect(worldHash(restored)).toBe(worldHash(a))});
+test('building commands and midnight growth retain reference order',()=>{const a=createWorld(314159),b=createWorld(314159);expect(construct(a,'park',2,2)).toBe(true);expect(construct(b,'park',2,2)).toBe(true);for(let d=0;d<14;d++){for(let t=0;t<1440;t++)step(a);advanceBatched(b,1440);expect(worldHash(b)).toBe(worldHash(a))}},30000);

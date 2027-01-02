@@ -18,3 +18,19 @@ test('3D overview and exploration do not change the frozen world',async({page})=
  await page.getByRole('button',{name:'三人称',exact:true}).click();await expect(page.getByRole('button',{name:'forward'})).toBeVisible();
  await page.getByRole('button',{name:'2D表示'}).click();await expect(page.getByLabel('住民と建物の2Dマップ')).toBeVisible();expect(await page.locator('.status').innerText()).toEqual(date);
 });
+test('500-person city loads, selects a resident and saves a real full world',async({page})=>{
+ await page.goto('/');await page.getByRole('button',{name:'一時停止'}).click();await page.getByRole('button',{name:'設定',exact:true}).click();
+ await page.getByText('今の里を保存',{exact:true}).click();await expect(page.getByRole('status')).toContainText('保存しました');
+ await page.locator('select').first().selectOption('500');page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'新規ゲーム'}).click();
+ await expect(page.getByText('500 人',{exact:true})).toBeVisible({timeout:20000});
+ await page.getByRole('button',{name:'◉ 住民'}).click();await expect(page.getByRole('button',{name:'さらに100人表示'})).toBeVisible();await page.locator('.resident-list button').first().click();await expect(page.getByText('選択理由')).toBeVisible();
+ await page.getByRole('button',{name:'閉じる'}).click();await page.getByRole('button',{name:'設定',exact:true}).click();await page.getByText('今の里を保存',{exact:true}).click();await expect(page.getByRole('status')).toContainText('保存しました');await page.reload();await expect(page.getByText('500 人',{exact:true})).toBeVisible({timeout:20000});
+});
+test('real elevation preset is selectable and survives saving',async({page})=>{
+ await page.goto('/');await page.getByRole('button',{name:'一時停止'}).click();await page.getByRole('button',{name:'設定',exact:true}).click();
+ await page.getByText('今の里を保存',{exact:true}).click();await expect(page.getByRole('status')).toContainText('保存しました');
+ await page.getByLabel('地形').selectOption('arashiyama-v1');page.once('dialog',d=>d.accept());await page.getByRole('button',{name:'新規ゲーム'}).click();
+ await expect(page.getByText('嵐山付近の実標高 · 2D',{exact:true})).toBeVisible({timeout:20000});
+ await expect(page.getByText('標高: NASA / OpenTopography')).toBeVisible();await page.getByRole('button',{name:'3D表示'}).click();await expect(page.locator('.three-host canvas')).toBeVisible({timeout:15000});
+ await page.getByRole('button',{name:'2D表示'}).click();await page.getByRole('button',{name:'設定',exact:true}).click();await page.getByText('今の里を保存',{exact:true}).click();await expect(page.getByRole('status')).toContainText('保存しました');await page.reload();await expect(page.getByText('嵐山付近の実標高 · 2D',{exact:true})).toBeVisible({timeout:20000});
+});

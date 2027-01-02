@@ -19,7 +19,15 @@ export function canonical(value:unknown):string{
   return '{'+Object.keys(obj).sort().map(k=>JSON.stringify(k)+':'+canonical(obj[k])).join(',')+'}';
 }
 export function hash(value:unknown):string {
- const s=canonical(value);let h=2166136261;for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619);return (h>>>0).toString(16).padStart(8,'0');
+ // Stream the same canonical encoding, without allocating a giant save-sized string.
+ let h=2166136261;
+ const emit=(s:string)=>{for(let i=0;i<s.length;i++)h=Math.imul(h^s.charCodeAt(i),16777619)};
+ const visit=(v:unknown,arrayElement=false):void=>{
+  if(v===null||typeof v!=='object'){const s=JSON.stringify(v);if(s!==undefined)emit(s);else if(!arrayElement)emit('undefined');return}
+  if(Array.isArray(v)){emit('[');for(let i=0;i<v.length;i++){if(i)emit(',');visit(v[i],true)}emit(']');return}
+  const obj=v as Record<string,unknown>,keys=Object.keys(obj).sort();emit('{');keys.forEach((k,i)=>{if(i)emit(',');emit(JSON.stringify(k));emit(':');visit(obj[k])});emit('}')
+ };
+ visit(value);return (h>>>0).toString(16).padStart(8,'0');
 }
 export function offlineMinutes(savedAt:number,now:number,speed:number):number {
  if(!Number.isFinite(savedAt)||!Number.isFinite(now)||!Number.isFinite(speed)||speed<=0)return 0;

@@ -1,0 +1,2 @@
+import {defineConfig,devices} from '@playwright/test';
+export default defineConfig({testDir:'./e2e',testMatch:'**/*.browser.ts',timeout:35000,workers:1,use:{baseURL:'http://127.0.0.1:4173',...devices['iPhone 13'],browserName:'chromium',launchOptions:{args:['--enable-unsafe-swiftshader','--use-angle=swiftshader']}},webServer:{command:'npm run preview -- --port 4173',url:'http://127.0.0.1:4173',reuseExistingServer:false,timeout:30000}});

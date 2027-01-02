@@ -7,7 +7,7 @@ import {groundHeight,terrainData,elevation} from './simulation/terrain';
 import type {TerrainId} from './simulation/terrain';
 import {day,formatTime,offlineMinutes} from './simulation/core';
 import {availablePlots,cost,isRoad,kindName,point} from './simulation/map';
-import {readSaves,validSave} from './persistence';
+import {validSave} from './persistence';
 import {createSession,processEngineMessage,applyDelta} from './simulation/session';
 import type {EngineMessage,EngineResponse,WorldView} from './simulation/session';
 import type {Save} from './persistence';
@@ -70,7 +70,7 @@ export default function App(){
    if(m.type==='backup'){sendBackup(m.json);setNote('バックアップを作成しました');if(selectedRef.current!==null&&latest.current?.selectedResident?.id!==selectedRef.current){post({type:'snapshot'});return}flushJobs();return}
    if(m.type!=='view'&&m.type!=='delta')return;
    const world=m.type==='view'?m.world:latest.current?applyDelta(latest.current,m.delta):null;if(!world){post({type:'snapshot',fullView:true});return}
-   latest.current=world;setW(world);setErrors(m.errors);if(m.note)setNote(m.note);
+   latest.current=world;setW(world);setErrors(m.errors);if(m.note)setNote(m.note);if(m.type==='view'&&m.restored){speedRef.current=m.restored.speed;setSpeed(m.restored.speed);catchup.current=offlineMinutes(m.restored.savedAt,Date.now(),m.restored.speed);if(catchup.current){setBusy(true);setProgress('放置時間を計算中…')}}
    if(catchup.current>0){catching.current=true;const amount=Math.min(world.residents.length>2000?60:180,catchup.current);catchup.current-=amount;setProgress('放置時間を計算中… 残り '+Math.ceil(catchup.current/60)+'時間');post({type:'advance',minutes:amount})}
    else{
     if(starting.current){starting.current=false;setReady(true);setProgress('');setBusy(false);save()}
@@ -81,12 +81,12 @@ export default function App(){
     flushJobs();
    }
   };
-  const loadLatest=async()=>{try{const saves=await readSaves();const s=saves[0];if(s){catchup.current=offlineMinutes(s.savedAt,Date.now(),s.speed);if(catchup.current){setBusy(true);setProgress('放置時間を計算中…')}setSpeed(s.speed);speedRef.current=s.speed;post({type:'load',world:s.world})}else post({type:'new',seed:314159})}catch{post({type:'new',seed:314159});setNote('端末の保存領域が使えません。')}};
+  const loadLatest=()=>post({type:'restore'});
   const local=()=>{if(fallback||stopped)return;fallback=true;const retry=lastCommand.current;worker.current?.terminate();const run=createSession();let queue=Promise.resolve();worker.current={postMessage:m=>{const copy=structuredClone(m);queue=queue.then(async()=>{if(!stopped)receive(structuredClone(await processEngineMessage(run,copy)))})},terminate:()=>{}};
-   if(!latest.current&&retry)worker.current.postMessage(retry);else if(latest.current){setNote('端末互換モード。直近の保存から復元します。');setBusy(true);void loadLatest()}else setNote('端末互換モードで実行中');
+   if(!latest.current&&retry)worker.current.postMessage(retry);else if(latest.current){setNote('端末互換モード。直近の保存から復元します。');setBusy(true);loadLatest()}else setNote('端末互換モードで実行中');
   };
   try{const engine=new Worker(new URL('./simulation/worker.ts',import.meta.url),{type:'module'});worker.current=engine;engine.onmessage=ev=>receive(ev.data);engine.onerror=e=>{e.preventDefault();local()};engine.onmessageerror=()=>local()}catch{local()}
-  void loadLatest();
+  loadLatest();
   const onHide=()=>{if(document.hidden){hiddenAt.current=Date.now();save()}else if(hiddenAt.current!==null){const minutes=offlineMinutes(hiddenAt.current,Date.now(),speedRef.current);hiddenAt.current=null;if(minutes>0){catchup.current=minutes;setBusy(true);setProgress('放置時間を計算中…');if(!pending.current)post({type:'snapshot'})}}};
   document.addEventListener('visibilitychange',onHide);
   return()=>{stopped=true;document.removeEventListener('visibilitychange',onHide);worker.current?.terminate()}

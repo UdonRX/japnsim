@@ -3,7 +3,7 @@ import {createWorld} from './world';
 import {relationsFor} from './indexes';
 import type {TerrainId} from './terrain';
 import type {BuildingKind,Building,World,Resident,Relation} from './model';
-import {makeSave,writeSave} from '../persistence';
+import {makeSave,writeSave,readSaves} from '../persistence';
 
 export type ResidentSummary=Pick<Resident,'id'|'name'|'age'|'active'|'node'|'target'|'mode'|'action'|'happy'|'home'|'work'>;
 export type WorldView=Pick<World,'version'|'seed'|'tick'|'size'|'terrainId'|'buildings'|'economy'|'events'|'warnings'|'roadVersion'>&{residents:ResidentSummary[];selectedResident:Resident|null;relations:Relation[];friendCount:number};
@@ -27,8 +27,8 @@ export function applyDelta(old:WorldView,d:WorldDelta):WorldView|null{
  const {baseTick,residentUpserts,residentRemovals,buildingUpserts,buildingRemovals,...rest}=d;
  return {...rest,residents:patchRows(old.residents,residentUpserts,residentRemovals),buildings:patchRows(old.buildings,buildingUpserts,buildingRemovals)}
 }
-export interface EngineMessage {type:'new'|'load'|'advance'|'build'|'growth'|'snapshot'|'save'|'export';seed?:number;population?:number;terrainId?:TerrainId;world?:World;minutes?:number;kind?:BuildingKind;x?:number;y?:number;enabled?:boolean;request?:number;projection?:boolean;fullView?:boolean;selected?:number|null;speed?:number;announce?:boolean}
-export type EngineResponse={type:'snapshot';world:World;errors:string[];note:string;request?:number}|{type:'view';world:WorldView;errors:string[];note:string;request?:number}|{type:'delta';delta:WorldDelta;errors:string[];note:string;request?:number}|{type:'saved';announce:boolean;request?:number}|{type:'backup';json:string;request?:number}|{type:'error';message:string;request?:number};
+export interface EngineMessage {type:'new'|'load'|'advance'|'build'|'growth'|'snapshot'|'save'|'export'|'restore';seed?:number;population?:number;terrainId?:TerrainId;world?:World;minutes?:number;kind?:BuildingKind;x?:number;y?:number;enabled?:boolean;request?:number;projection?:boolean;fullView?:boolean;selected?:number|null;speed?:number;announce?:boolean}
+export type EngineResponse={type:'snapshot';world:World;errors:string[];note:string;request?:number}|{type:'view';world:WorldView;errors:string[];note:string;request?:number;restored?:{savedAt:number;speed:number}}|{type:'delta';delta:WorldDelta;errors:string[];note:string;request?:number}|{type:'saved';announce:boolean;request?:number}|{type:'backup';json:string;request?:number}|{type:'error';message:string;request?:number};
 export function projectWorld(w:World,selected:number|null):WorldView{
  return {version:w.version,seed:w.seed,tick:w.tick,size:w.size,...(w.terrainId?{terrainId:w.terrainId}:{}),buildings:w.buildings.map(b=>({...b,occupants:[]})),economy:w.economy,events:w.events,warnings:w.warnings,roadVersion:w.roadVersion,residents:w.residents.map(r=>({id:r.id,name:r.name,age:r.age,active:r.active,node:r.node,target:r.target,mode:r.mode,action:r.action,happy:r.happy,home:r.home,work:r.work})),selectedResident:selected===null?null:w.residents.find(r=>r.id===selected&&r.active)??null,relations:selected===null?[]:relationsFor(w,selected),friendCount:w.relations.reduce((n,r)=>n+Number(r.friend),0)}
 }
@@ -55,6 +55,10 @@ export function createSession(){
 }
 /** Persistence stays with the owner of the world. No full save is sent over the UI bridge every frame. */
 export async function processEngineMessage(run:ReturnType<typeof createSession>,m:EngineMessage):Promise<EngineResponse>{
+ if(m.type==='restore'){
+  try{const saves=await readSaves(),s=saves[0];if(s){const response=run({type:'load',world:s.world,projection:true,fullView:true});return response.type==='view'?{...response,restored:{savedAt:s.savedAt,speed:s.speed}}:response}return run({type:'new',seed:314159,projection:true})}
+  catch{const response=run({type:'new',seed:314159,projection:true});return response.type==='view'?{...response,note:'端末の保存領域が使えません。'}:response}
+ }
  if(m.type!=='save'&&m.type!=='export')return run(m);
  try{
   const r=run({type:'snapshot'});if(r.type!=='snapshot')return r;

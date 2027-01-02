@@ -1,7 +1,7 @@
 import {clamp,day,minuteOfDay,random,hash,MAX_OFFLINE} from './core';
-import {building,canBuild,cost,distance,kindName,route,vacant} from './map';
+import {building,canBuild,cost,distance,kindName,routeFor,vacant,access,nodeId,point,roadAt,roadConnected,isRoad} from './map';
 import {walkCost,groundHeight,terrainData} from './terrain';
-import {newResident,relation} from './world';
+import {newResident,relation,relationshipGoal} from './world';
 import {getBuilding,relationsFor,relationFor,insertRelation,nearestLeisure,nearestJob,invalidateFacilities,indexWorld,hasOccupant,reserveOccupant,releaseOccupant} from './indexes';
 import type {Action,Building,BuildingKind,Resident,Trace,World,Relation} from './model';
 
@@ -20,7 +20,7 @@ function plan(w:World,r:Resident):Candidate{
  const m=minuteOfDay(w.tick),weekday=day(w.tick)%7<5,home=getBuilding(w,r.home);
  if(!home)throw Error('resident missing home '+r.id);
  const job=r.work===null?null:getBuilding(w,r.work);
- const n=r.needs,choices:Candidate[]=[],alternatives:Trace['alternatives']=[];const friends=relationsFor(w,r.id).filter(rel=>rel.friend||rel.family);
+ const n=r.needs,choices:Candidate[]=[],alternatives:Trace['alternatives']=[];const friends=relationsFor(w,r.id).filter(rel=>rel.friend||rel.family||rel.romanceSince!==undefined&&rel.endedTick===undefined);
  const add=(action:Action,b:Building,base:number,reasons:string[])=>{
   let rejection='';
   if(!isOpen(b,m)&&action!=='home')rejection='営業時間外';
@@ -72,7 +72,7 @@ function startAct(w:World,r:Resident,b:Building){
  reserveOccupant(b,r.id);
 }
 function begin(w:World,r:Resident,c:Candidate){
- const p=route(r.node,c.target.node,w.size);if(p===null){trace(r,w,'経路がない');w.warnings++;event(w,'warning',r.name+'：経路を探索できません');return}
+ const p=routeFor(w,r.node,c.target.node);if(p===null){trace(r,w,'経路がない');w.warnings++;event(w,'warning',r.name+'：経路を探索できません');return}
  r.action=c.action;r.target=c.target.id;r.path=p;r.pathIndex=0;r.moveWait=0;r.lastProgress=w.tick;
  reserveOccupant(c.target,r.id);
  if(p.length){r.mode='walking'}else startAct(w,r,c.target)
@@ -97,7 +97,7 @@ function finish(w:World,r:Resident,b:Building){
  }
  else if(r.action==='seek'&&r.work===null){
   const employees=w.residents.filter(x=>x.active&&x.work===b.id).length;
-  if(b.kind==='work'&&employees<b.capacity){r.work=b.id;pushMemory(r,w.tick,'仕事が見つかった');event(w,'life',r.name+'さんが就職しました。')}else result='求人が見つからなかった';
+  if(b.kind==='work'&&employees<b.capacity){r.work=b.id;for(const tie of relationsFor(w,r.id)){const other=indexWorld(w).residents.get(tie.a===r.id?tie.b:tie.a);tie.coworker=other?.work===r.work}pushMemory(r,w.tick,'仕事が見つかった');event(w,'life',r.name+'さんが就職しました。')}else result='求人が見つからなかった';
  }
  r.affinity[b.id]=clamp((r.affinity[b.id]??0)+(result==='完了'?2:-3),-100,100);
  trace(r,w,result);release(w,r);
@@ -132,26 +132,92 @@ function interact(w:World){
    rel.trustA=clamp((rel.trustA??rel.trust)+(conflict?-2:1),0,100);rel.trustB=clamp((rel.trustB??rel.trust)+(conflict?-3:1),0,100);
    rel.closeness=Math.min(rel.closenessA,rel.closenessB);rel.trust=Math.min(rel.trustA,rel.trustB);
    rel.last=w.tick;rel.count++;rel.history.push({tick:w.tick,text:conflict?'意見が合わなかった':'一緒に過ごした'});const historyLimit=rel.family||rel.friend?16:4;if(rel.history.length>historyLimit)rel.history.splice(0,rel.history.length-historyLimit);
-   if(!rel.family&&!rel.friend&&rel.closeness>=60&&rel.trust>=38&&rel.count>=8){rel.friend=true;event(w,'life',a.name+'さんと'+b.name+'さんが友達になりました。');pushMemory(a,w.tick,b.name+'さんと友達になった');pushMemory(b,w.tick,a.name+'さんと友達になった')}
-   if(rel.friend&&rel.closeness<35)rel.friend=false;
+   if(!rel.family&&!rel.friend&&rel.closeness>=60&&rel.trust>=38&&rel.count>=8){rel.friend=true;rel.friendSince=w.tick;event(w,'life',a.name+'さんと'+b.name+'さんが友達になりました。');pushMemory(a,w.tick,b.name+'さんと友達になった');pushMemory(b,w.tick,a.name+'さんと友達になった')}
+   if(rel.friend&&rel.closeness<35){rel.friend=false;delete rel.friendSince;}
    a.needs.social=clamp(a.needs.social-300);b.needs.social=clamp(b.needs.social-300);
   }}
  }
 }
 export function construct(w:World,kind:BuildingKind,x:number,y:number,automatic=false):boolean{
  if(!canBuild(w,x,y)||w.economy.city<cost[kind])return false;
- w.economy.city-=cost[kind];w.economy.expense+=cost[kind];w.economy.external+=cost[kind];const b=building(w.nextId++,kind,x,y,w.size);
+ w.economy.city-=cost[kind];w.economy.expense+=cost[kind];w.economy.external+=cost[kind];const b=building(w.nextId++,kind,x,y,w.size,w.roadEdits);
  if(b.balance){w.economy.external-=b.balance;}w.buildings.push(b);event(w,'growth',(automatic?'需要により':'プレイヤーが')+kindName[kind]+'を建設しました。');
  if(!automatic)w.commands.push({tick:w.tick,type:'build',kind,x,y});return true
 }
+
+export const buildDays:Record<BuildingKind,number>={home:2,work:4,shop:3,park:1,civic:4};
+export function editRoad(w:World,x:number,y:number,enabled:boolean):boolean{
+ if(!Number.isInteger(x)||!Number.isInteger(y)||x<1||y<1||x>=w.size-1||y>=w.size-1||roadAt(w,x,y)===enabled)return false;
+ const n=nodeId(x,y,w.size);
+ if(enabled&&(w.buildings.some(b=>b.active&&b.x===x&&b.y===y)||w.projects?.some(p=>p.x===x&&p.y===y)))return false;
+ if(!enabled&&(w.buildings.some(b=>b.active&&b.node===n)||w.projects?.some(p=>p.node===n)||w.residents.some(r=>r.active&&r.node===n)))return false;
+ const edits={...w.roadEdits};if(enabled===isRoad(x,y,w.size))delete edits[n];else edits[n]=enabled;
+ if(!roadConnected({size:w.size,roadEdits:edits}))return false;
+ w.roadEdits=edits;w.roadVersion++;invalidateFacilities(w);
+ for(const r of w.residents)if(r.active&&r.mode==='walking'){const b=getBuilding(w,r.target);const path=b?routeFor(w,r.node,b.node):null;if(path===null){trace(r,w,'道路更新で経路がない');release(w,r);w.warnings++}else if(!path.length&&b)startAct(w,r,b);else{r.path=path;r.pathIndex=0;r.moveWait=0;r.lastProgress=w.tick}}
+ w.commands.push({tick:w.tick,type:enabled?'road-add':'road-remove',x,y});event(w,'growth',enabled?'道路を追加しました。':'道路を撤去しました。');return true
+}
+export function startConstruction(w:World,kind:BuildingKind,x:number,y:number,automatic=false):boolean{
+ if(!canBuild(w,x,y)||w.economy.city<cost[kind])return false;
+ const node=access(x,y,w.size,w.roadEdits)!;
+ w.economy.city-=cost[kind];w.economy.expense+=cost[kind];w.economy.external+=cost[kind];
+ const p={id:w.nextId++,kind,x,y,node,startedTick:w.tick,completeTick:Math.ceil((w.tick+buildDays[kind]*1440)/1440)*1440,cost:cost[kind],automatic};
+ (w.projects??=[]).push(p);event(w,'growth',(automatic?'需要により':'プレイヤーが')+kindName[kind]+'を着工しました。');if(!automatic)w.commands.push({tick:w.tick,type:'build-start',kind,x,y});return true
+}
+export function finishConstruction(w:World,id:number,skip=false):boolean{
+ const p=w.projects?.find(x=>x.id===id);if(!p||(!skip&&w.tick<p.completeTick))return false;
+ const b=building(p.id,p.kind,p.x,p.y,w.size,w.roadEdits);if(b.balance)w.economy.external-=b.balance;w.buildings.push(b);
+ w.projects=w.projects!.filter(x=>x.id!==id);event(w,'growth',kindName[p.kind]+'が完成しました。');if(skip)w.commands.push({tick:w.tick,type:'build-skip',id});return true
+}
+export function cancelConstruction(w:World,id:number):boolean{
+ const p=w.projects?.find(x=>x.id===id);if(!p)return false;
+ w.economy.city+=p.cost;w.economy.external-=p.cost;w.economy.expense-=p.cost;w.projects=w.projects!.filter(x=>x.id!==id);w.commands.push({tick:w.tick,type:'build-cancel',id});event(w,'growth',kindName[p.kind]+'の建設を中止しました。');return true
+}
+
+// Relationship milestones depend on each person's trust and affection, never on a random city event.
+function relationshipHistory(w:World,rel:Relation,a:Resident,b:Resident,text:string){
+ rel.history.push({tick:w.tick,text});if(rel.history.length>16)rel.history.shift();
+ pushMemory(a,w.tick,b.name+'さんと'+text);pushMemory(b,w.tick,a.name+'さんと'+text);
+ event(w,'life',a.name+'さんと'+b.name+'さん：'+text);
+}
+export function developRelationships(w:World){
+ const people=indexWorld(w).residents;const partners=new Set<number>();const usage=new Map<number,number>();
+ for(const r of w.residents)if(r.active)usage.set(r.home,(usage.get(r.home)??0)+1);
+ for(const q of w.relations)if(q.romanceSince!==undefined&&q.endedTick===undefined){const a=people.get(q.a),b=people.get(q.b);if(a?.active&&b?.active){partners.add(a.id);partners.add(b.id)}else if(a&&b){q.endedTick=w.tick;relationshipHistory(w,q,a,b,'転出により別れた')}}
+ for(const q of w.relations){
+  const a=people.get(q.a),b=people.get(q.b);if(!a?.active||!b?.active||a.age<18||b.age<18||q.family||q.endedTick!==undefined)continue;
+  const closeness=Math.min(q.closenessA??q.closeness,q.closenessB??q.closeness),trust=Math.min(q.trustA??q.trust,q.trustB??q.trust);
+  if(q.romanceSince===undefined){
+   if(!q.friend)continue;q.friendSince??=w.tick;
+   const wishes=[a,b].map(r=>r.relationshipGoal??relationshipGoal(w.seed,r.id,r.value));
+   if(wishes.includes('一人の暮らしを大切にしたい')||wishes.includes('良い相手がいれば')&&(closeness<95||q.compat<60))continue;
+   if(partners.has(a.id)||partners.has(b.id)||w.tick-q.friendSince<14*1440||w.tick-q.last>7*1440||q.count<20||q.compat<45||closeness<85||trust<75)continue;
+   q.romanceSince=w.tick;partners.add(a.id);partners.add(b.id);relationshipHistory(w,q,a,b,'恋人になった');continue
+  }
+  if(q.marriedSince!==undefined)continue;
+  if(closeness<35||trust<30){q.endedTick=w.tick;partners.delete(a.id);partners.delete(b.id);relationshipHistory(w,q,a,b,'恋人関係を解消した');continue}
+  if(w.tick-q.romanceSince<30*1440||closeness<90||trust<85||a.money+b.money<10000||w.tick-q.last>7*1440)continue;
+  // Prefer a vacant dwelling, then an existing residence with two slots after both leave.
+  const room=(h:Building)=>h.capacity-(usage.get(h.id)??0)+Number(a.home===h.id)+Number(b.home===h.id)>=2;
+  const home=w.buildings.find(h=>h.active&&h.kind==='home'&&!usage.get(h.id)&&room(h))
+    ??w.buildings.find(h=>h.active&&h.kind==='home'&&(h.id===a.home||h.id===b.home)&&room(h));
+  if(!home)continue;
+  const hh={id:w.nextId++,home:home.id,members:[a.id,b.id]};w.households.push(hh);
+  for(const r of [a,b]){const old=w.households.find(h=>h.id===r.household);if(old)old.members=old.members.filter(id=>id!==r.id);usage.set(r.home,(usage.get(r.home)??1)-1);usage.set(home.id,(usage.get(home.id)??0)+1);
+    if(r.home!==home.id&&r.target===r.home){trace(r,w,'新しい住居へ移転');release(w,r)}r.home=home.id;r.household=hh.id}
+  for(const r of [a,b])for(const tie of relationsFor(w,r.id)){const other=people.get(tie.a===r.id?tie.b:tie.a);const h=other&&getBuilding(w,other.home);tie.neighbor=Boolean(h&&distance(home.node,h.node,w.size)<=7)}
+  q.marriedSince=w.tick;q.neighbor=true;relationshipHistory(w,q,a,b,'結婚し、新しい世帯を作った');
+ }
+}
 function daily(w:World){
+ for(const p of w.projects??[])if(p.completeTick<=w.tick)finishConstruction(w,p.id);
  const e=w.economy;const active=w.residents.filter(r=>r.active);const today=day(w.tick);
- for(const rel of w.relations)if(!rel.family&&w.tick-rel.last>=30*1440){rel.closenessA=clamp((rel.closenessA??rel.closeness)-1,0,100);rel.closenessB=clamp((rel.closenessB??rel.closeness)-1,0,100);rel.closeness=Math.min(rel.closenessA,rel.closenessB);if(rel.closeness<35)rel.friend=false;}
+ for(const rel of w.relations)if(!rel.family&&w.tick-rel.last>=30*1440){rel.closenessA=clamp((rel.closenessA??rel.closeness)-1,0,100);rel.closenessB=clamp((rel.closenessB??rel.closeness)-1,0,100);rel.closeness=Math.min(rel.closenessA,rel.closenessB);if(rel.closeness<35){rel.friend=false;delete rel.friendSince;}}
  let tax=0;
  for(const r of active){
   const amount=Math.min(r.money,100);r.money-=amount;tax+=amount;
   const avg=needKeys.reduce((s,k)=>s+r.needs[k],0)/needKeys.length;
-  const relations=relationsFor(w,r.id).filter(q=>q.friend||q.family);
+  const relations=relationsFor(w,r.id).filter(q=>q.friend||q.family||q.romanceSince!==undefined&&q.endedTick===undefined);
   r.happy=clamp(Math.round(100-avg/130+Math.min(12,relations.length*2)),0,100);
   r.cityRating=clamp(Math.round((r.happy*3+(r.work?80:35)+(r.money>5000?80:30))/5),0,100);
   r.adaptation=clamp(r.adaptation+(r.happy>65?1:-1),0,100);
@@ -195,7 +261,7 @@ function daily(w:World){
   if(e.commerceDays>=7&&e.commerceWait>=2&&estimatedNet>0&&cost.shop/estimatedNet<=90&&e.city>=cost.shop+20000)needs.push('shop');
   if(e.jobs>=65&&active.length-employed>=4&&employed>=jobCount-2&&e.city>=cost.work+30000)needs.push('work');
   if(e.publicDays>=7&&e.city>=cost.park+20000)needs.push('park');
-  const k=needs[0];if(k){const p=vacant(w,k);if(p&&construct(w,k,p.x,p.y,true)){event(w,'growth',kindName[k]+'：'+(k==='home'?e.lastHousingReason:k==='shop'?e.lastCommerceReason:k==='work'?e.lastJobReason:e.lastPublicReason));e.housingDays=0;e.commerceDays=0;e.publicDays=0}}
+  const k=needs.find(k=>!w.projects?.some(p=>p.kind===k&&p.automatic));if(k){const p=vacant(w,k);if(p&&startConstruction(w,k,p.x,p.y,true)){event(w,'growth',kindName[k]+'：'+(k==='home'?e.lastHousingReason:k==='shop'?e.lastCommerceReason:k==='work'?e.lastJobReason:e.lastPublicReason));e.housingDays=0;e.commerceDays=0;e.publicDays=0}}
   // A household moves in only if vacant housing, job opportunity and the city's appeal are sufficient.
   const avg=active.reduce((s,r)=>s+r.cityRating,0)/Math.max(1,active.length);
   const home=buildings.find(b=>b.kind==='home'&&(w.size===32?!occupied.has(b.id):b.capacity-(homeUsage.get(b.id)??0)>=1));
@@ -208,6 +274,7 @@ function daily(w:World){
   }
   for(const r of active.filter(r=>r.unhappyDays>=14).slice(0,2)){release(w,r);r.active=false;e.external+=r.money;r.money=0;const h=w.households.find(x=>x.id===r.household);if(h)h.members=h.members.filter(id=>id!==r.id);event(w,'life',r.name+'さんが生活環境を理由に転出しました。')}
  }
+ developRelationships(w);
  e.unsatisfied=0;
 }
 export function step(w:World){
@@ -257,14 +324,19 @@ export function audit(w:World):string[]{
  const errors:string[]=[];const ids=new Set(w.residents.map(r=>r.id));const buildingIds=new Set(w.buildings.map(b=>b.id));const householdIds=new Set(w.households.map(h=>h.id));
  if(ids.size!==w.residents.length||buildingIds.size!==w.buildings.length||householdIds.size!==w.households.length)errors.push('ID重複');
  if(!Number.isSafeInteger(w.tick)||w.tick<0)errors.push('時刻異常');if(![32,48,72,128].includes(w.size))errors.push('地図サイズ異常');if(w.terrainId&&!terrainData(w.terrainId))errors.push('不明な標高データ');
+ if(w.roadEdits&&(!roadConnected(w)||Object.entries(w.roadEdits).some(([k,v])=>{const n=Number(k),p=point(n,w.size);return !Number.isInteger(n)||p.x<1||p.y<1||p.x>=w.size-1||p.y>=w.size-1||typeof v!=='boolean'})))errors.push('道路接続異常');
+ const roadNode=(n:number)=>{const p=point(n,w.size);return roadAt(w,p.x,p.y)};
+ const plotIds=new Set(w.buildings.filter(b=>b.active).map(b=>nodeId(b.x,b.y,w.size)));const projectIds=new Set<number>();
+ for(const p of w.projects??[]){const n=nodeId(p.x,p.y,w.size);if(projectIds.has(p.id)||buildingIds.has(p.id)||ids.has(p.id)||householdIds.has(p.id)||plotIds.has(n)||!roadNode(p.node)||distance(n,p.node,w.size)!==1||roadAt(w,p.x,p.y)||p.cost!==cost[p.kind]||!Number.isSafeInteger(p.completeTick)||p.completeTick<=w.tick||p.startedTick>w.tick)errors.push('建設計画異常 '+p.id);projectIds.add(p.id);plotIds.add(n)}
  let cash=w.economy.city+w.economy.external+w.buildings.reduce((s,b)=>s+b.balance,0)+w.residents.reduce((s,r)=>s+r.money,0);
  if(cash!==w.economy.initial)errors.push('経済台帳差額 '+(cash-w.economy.initial));
  if(w.economy.city<0)errors.push('都市資金が負');
- for(const r of w.residents){if(r.money<0||!Number.isFinite(r.money))errors.push('資金異常 '+r.id);for(const k of needKeys){if(!Number.isFinite(r.needs[k])||r.needs[k]<0||r.needs[k]>10000)errors.push('欲求異常 '+r.id+' '+k)}if(r.active&&!getBuilding(w,r.home))errors.push('住居なし '+r.id);if(r.active&&!householdIds.has(r.household))errors.push('世帯なし '+r.id);if(r.active&&r.work!==null&&!getBuilding(w,r.work))errors.push('職場参照異常 '+r.id);if(r.active&&r.mode==='walking'&&w.tick-r.lastProgress>30)errors.push('移動停止 '+r.id)}
- for(const b of w.buildings){if(b.balance<0||b.stock<0)errors.push('施設収支異常 '+b.id);if(new Set(b.occupants).size!==b.occupants.length||b.occupants.some(id=>!ids.has(id)))errors.push('予約異常 '+b.id);if(b.kind!=='home'&&b.occupants.length>b.capacity)errors.push('定員超過 '+b.id)}
- const householdMembers=new Set<number>();for(const hh of w.households){if(!buildingIds.has(hh.home))errors.push('世帯住居不明 '+hh.id);for(const id of hh.members){if(householdMembers.has(id)||!ids.has(id))errors.push('世帯重複 '+id);householdMembers.add(id)}}
- for(const r of w.residents)if(r.active&&!householdMembers.has(r.id))errors.push('世帯構成員なし '+r.id);
- const relationKeys=new Set<string>();for(const q of w.relations){const key=q.a+':'+q.b;if(relationKeys.has(key))errors.push('関係重複 '+key);relationKeys.add(key);if(q.a===q.b||!ids.has(q.a)||!ids.has(q.b)||q.closeness<0||q.closeness>100||q.trust<0||q.trust>100)errors.push('関係異常 '+q.a)}
+ for(const r of w.residents){if(r.money<0||!Number.isFinite(r.money))errors.push('資金異常 '+r.id);for(const k of needKeys){if(!Number.isFinite(r.needs[k])||r.needs[k]<0||r.needs[k]>10000)errors.push('欲求異常 '+r.id+' '+k)}if(r.active&&!getBuilding(w,r.home))errors.push('住居なし '+r.id);if(r.active&&!householdIds.has(r.household))errors.push('世帯なし '+r.id);if(r.active&&r.work!==null&&!getBuilding(w,r.work))errors.push('職場参照異常 '+r.id);if(r.active&&!roadNode(r.node))errors.push('住民の道路参照異常 '+r.id);if(r.active&&r.mode==='walking'&&w.roadEdits&&r.path.slice(r.pathIndex).some(n=>!roadNode(n)))errors.push('経路参照異常 '+r.id);if(r.active&&r.mode==='walking'&&w.tick-r.lastProgress>30)errors.push('移動停止 '+r.id)}
+ for(const b of w.buildings){if(b.active&&(!roadNode(b.node)||roadAt(w,b.x,b.y)||distance(nodeId(b.x,b.y,w.size),b.node,w.size)!==1))errors.push('施設道路参照異常 '+b.id);if(b.balance<0||b.stock<0)errors.push('施設収支異常 '+b.id);if(new Set(b.occupants).size!==b.occupants.length||b.occupants.some(id=>!ids.has(id)))errors.push('予約異常 '+b.id);if(b.kind!=='home'&&b.occupants.length>b.capacity)errors.push('定員超過 '+b.id)}
+ const householdMembers=new Set<number>(),householdHomes=new Map<number,number>(),homeUse=new Map<number,number>();for(const hh of w.households){if(!buildingIds.has(hh.home))errors.push('世帯住居不明 '+hh.id);for(const id of hh.members){if(householdMembers.has(id)||!ids.has(id))errors.push('世帯重複 '+id);householdMembers.add(id);householdHomes.set(id,hh.home)}}
+ for(const r of w.residents)if(r.active){if(!householdMembers.has(r.id)||householdHomes.get(r.id)!==r.home)errors.push('世帯構成員なし '+r.id);homeUse.set(r.home,(homeUse.get(r.home)??0)+1)}
+ for(const b of w.buildings)if(b.active&&b.kind==='home'&&(homeUse.get(b.id)??0)>b.capacity)errors.push('住居定員超過 '+b.id);
+ const relationKeys=new Set<string>(),partners=new Set<number>();for(const q of w.relations){const key=q.a+':'+q.b;if(relationKeys.has(key))errors.push('関係重複 '+key);relationKeys.add(key);if(q.romanceSince!==undefined&&q.endedTick===undefined){const a=indexWorld(w).residents.get(q.a),b=indexWorld(w).residents.get(q.b);if(q.family||!a?.active||!b?.active||a.age<18||b.age<18||partners.has(q.a)||partners.has(q.b)||q.romanceSince>w.tick||q.marriedSince!==undefined&&(q.marriedSince<q.romanceSince||q.marriedSince>w.tick||a.household!==b.household))errors.push('パートナー関係異常 '+key);partners.add(q.a);partners.add(q.b)}if(q.a===q.b||!ids.has(q.a)||!ids.has(q.b)||q.closeness<0||q.closeness>100||q.trust<0||q.trust>100)errors.push('関係異常 '+q.a)}
  return errors;
 }
 export const worldHash=(w:World)=>hash(w);

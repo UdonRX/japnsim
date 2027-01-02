@@ -5,7 +5,7 @@ import type {Building} from './simulation/model';
 import type {WorldView} from './simulation/session';
 import {groundHeight,terrainData} from './simulation/terrain';
 import type {TerrainId} from './simulation/terrain';
-import {isRoad,point} from './simulation/map';
+import {roadAt,point} from './simulation/map';
 
 export type CameraMode='overview'|'fps'|'tps';
 type Move='forward'|'backward'|'left'|'right';
@@ -25,18 +25,18 @@ function house(b:Building){
  return g;
 }
 function disposeObject(o:THREE.Object3D){o.traverse(x=>{if(x instanceof THREE.Mesh){x.geometry.dispose();const ms=Array.isArray(x.material)?x.material:[x.material];for(const m of ms)m.dispose()}})}
-function terrain(scene:THREE.Scene,size:number,id?:TerrainId){
+function terrain(scene:THREE.Scene,size:number,id?:TerrainId,roadEdits?:WorldView['roadEdits']){
  if(id){
   const geo=new THREE.PlaneGeometry(size,size,Math.min(128,size*2),Math.min(128,size*2));geo.rotateX(-Math.PI/2);const vertices=geo.getAttribute('position');const colors:number[]=[];const color=new THREE.Color(),data=terrainData(id)!;
   for(let i=0;i<vertices.count;i++){const x=vertices.getX(i)+size/2,z=vertices.getZ(i)+size/2,y=groundHeight(id,x,z,size);vertices.setY(i,y);const v=Math.max(0,Math.min(1,y/((data.max-data.min)/(data.extentMeters/size))));color.setHSL(.22+v*.08,.25,.70-v*.30);colors.push(color.r,color.g,color.b)}
   geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geo.computeVertexNormals();const ground=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({vertexColors:true,side:THREE.DoubleSide}));ground.position.set(size/2,0,size/2);scene.add(ground);
   // Road surface follows the four sampled corners; no invented real-world street layout.
-  const pos:number[]=[];for(let z=1;z<size-1;z++)for(let x=1;x<size-1;x++)if(isRoad(x,z,size)){for(const [a,b]of [[0,0],[1,1],[1,0],[0,0],[0,1],[1,1]])pos.push(x+a,groundHeight(id,x+a,z+b,size)+.035,z+b)}
+  const pos:number[]=[];for(let z=1;z<size-1;z++)for(let x=1;x<size-1;x++)if(roadAt({size,roadEdits},x,z)){for(const [a,b]of [[0,0],[1,1],[1,0],[0,0],[0,1],[1,1]])pos.push(x+a,groundHeight(id,x+a,z+b,size)+.035,z+b)}
   const roadGeo=new THREE.BufferGeometry();roadGeo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));roadGeo.computeVertexNormals();scene.add(new THREE.Mesh(roadGeo,new THREE.MeshLambertMaterial({color:0xd9d4bc,side:THREE.DoubleSide})));return
  }
  const ground=box(size+6,.18,size+6,0xc2d2a0,size/2,-.12,size/2);scene.add(ground);
  const tiles=new THREE.InstancedMesh(new THREE.BoxGeometry(.98,.027,.98),new THREE.MeshLambertMaterial({color:0xffffff}),size*size);const m=new THREE.Matrix4();
- let i=0;for(let z=0;z<size;z++)for(let x=0;x<size;x++){m.makeTranslation(x+.5,.012,z+.5);tiles.setMatrixAt(i,m);tiles.setColorAt(i,new THREE.Color(isRoad(x,z,size)?0xd9d4bc:[0xc2d2a0,0xcbd8ac,0xbfcf9b,0xd0dab0][(x*7+z*11+x*z)%4]));i++}
+ let i=0;for(let z=0;z<size;z++)for(let x=0;x<size;x++){m.makeTranslation(x+.5,.012,z+.5);tiles.setMatrixAt(i,m);tiles.setColorAt(i,new THREE.Color(roadAt({size,roadEdits},x,z)?0xd9d4bc:[0xc2d2a0,0xcbd8ac,0xbfcf9b,0xd0dab0][(x*7+z*11+x*z)%4]));i++}
  scene.add(tiles);
  // River and green banks are original procedural scenery, not real terrain data.
  scene.add(box(.65,.025,size+3,0x8fb7ae,.22,.03,size/2));
@@ -51,13 +51,13 @@ export default function Town3D({world,selected,onSelect,onError,mode}:{world:Wor
   const el=host.current;if(!el)return;let renderer:THREE.WebGLRenderer;
   try{renderer=new THREE.WebGLRenderer({antialias:false,powerPreference:'low-power'})}catch{setFailed(true);errorRef.current();return}
   renderer.setPixelRatio(Math.min(window.devicePixelRatio,1.6));renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.setClearColor(0xdce3d4);el.appendChild(renderer.domElement);renderer.domElement.style.touchAction='none';
-  const grid=current.current.size,scale=grid/32;const scene=new THREE.Scene();scene.background=new THREE.Color(0xdce3d4);scene.fog=new THREE.Fog(0xdce3d4,grid,grid*3);scene.add(new THREE.HemisphereLight(0xfff7df,0x81917a,2.1));const sun=new THREE.DirectionalLight(0xffe6c1,1.65);sun.position.set(-12,24,8);scene.add(sun);const terrainId=current.current.terrainId;const height=(x:number,z:number)=>groundHeight(terrainId,x,z,grid);terrain(scene,grid,terrainId);
+  const grid=current.current.size,scale=grid/32;const scene=new THREE.Scene();scene.background=new THREE.Color(0xdce3d4);scene.fog=new THREE.Fog(0xdce3d4,grid,grid*3);scene.add(new THREE.HemisphereLight(0xfff7df,0x81917a,2.1));const sun=new THREE.DirectionalLight(0xffe6c1,1.65);sun.position.set(-12,24,8);scene.add(sun);const terrainId=current.current.terrainId;const height=(x:number,z:number)=>groundHeight(terrainId,x,z,grid);terrain(scene,grid,terrainId,current.current.roadEdits);
   const camera=new THREE.PerspectiveCamera(45,1,.05,grid*4);camera.position.set(27*scale,32*scale,42*scale);
   const orbit=new OrbitControls(camera,renderer.domElement);orbit.target.set(grid/2,0,grid/2);orbit.enableDamping=true;orbit.minDistance=10;orbit.maxDistance=55*scale;orbit.maxPolarAngle=Math.PI*.46;orbit.update();
   const maxPeople=grid===32?1000:2000,body=new THREE.InstancedMesh(new THREE.CylinderGeometry(.07,.085,.25,6),new THREE.MeshLambertMaterial({color:0xffffff}),maxPeople),heads=new THREE.InstancedMesh(new THREE.SphereGeometry(.077,7,5),new THREE.MeshLambertMaterial({color:0xe1ba91}),maxPeople);
   body.count=0;heads.count=0;body.instanceMatrix.setUsage(THREE.DynamicDrawUsage);heads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);body.frustumCulled=false;heads.frustumCulled=false;scene.add(body,heads);
   const selectedRing=mesh(new THREE.TorusGeometry(.17,.024,5,16),0xffec97);selectedRing.rotation.x=Math.PI/2;scene.add(selectedRing);selectedRing.visible=false;
-  let buildingById=new Map<number,Building>(),lastBuildings='';
+  let buildingById=new Map<number,Building>(),lastBuildings='';const constructionMeshes=new Map<number,THREE.Group>();
   const largeBodies=grid>32?new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshLambertMaterial({color:0xffffff}),6000):null;const largeRoofs=grid>32?new THREE.InstancedMesh(new THREE.ConeGeometry(.71,1,4),new THREE.MeshLambertMaterial({color:0xffffff}),6000):null;if(largeBodies&&largeRoofs){largeBodies.count=largeRoofs.count=0;largeBodies.frustumCulled=largeRoofs.frustumCulled=false;scene.add(largeBodies,largeRoofs)}
   const personMap:number[]=[];const peoplePos=new Map<number,THREE.Vector3>();const buildings=new Map<number,{object:THREE.Group;key:string}>();
   let lastWorld:WorldView|null=null,oldMode:CameraMode='overview',frame=0,previous=performance.now(),rendered=0;
@@ -74,6 +74,7 @@ export default function Town3D({world,selected,onSelect,onError,mode}:{world:Wor
   const down=(e:KeyboardEvent)=>key(e,true),up=(e:KeyboardEvent)=>key(e,false);window.addEventListener('keydown',down);window.addEventListener('keyup',up);
   function updateWorld(w:WorldView){
    buildingById=new Map(w.buildings.map(b=>[b.id,b]));
+   const projects=new Set((w.projects??[]).map(p=>p.id));for(const p of w.projects??[]){if(constructionMeshes.has(p.id))continue;const g=new THREE.Group();g.position.set(p.x+.5,height(p.x+.5,p.y+.5),p.y+.5);g.add(box(.86,.08,.86,0xd6a960,0,.04,0));for(const x of [-.36,.36])for(const z of [-.36,.36])g.add(box(.055,.40,.055,0x9b7547,x,.20,z));g.add(box(.76,.05,.06,0xe9cd8c,0,.34,.36));g.add(box(.76,.05,.06,0xe9cd8c,0,.34,-.36));scene.add(g);constructionMeshes.set(p.id,g)}for(const [id,g] of constructionMeshes)if(!projects.has(id)){scene.remove(g);disposeObject(g);constructionMeshes.delete(id)}
    if(largeBodies&&largeRoofs){const active=w.buildings.filter(b=>b.active).slice(0,6000);if(lastBuildings!==active.map(b=>b.id+':'+b.level+':'+b.kind).join(',')){lastBuildings=active.map(b=>b.id+':'+b.level+':'+b.kind).join(',');let idx=0;for(const b of active){const h=b.kind==='park'?.08:.45+Math.min(4,b.level)*.15;mat.makeScale(.78,h,.75);mat.setPosition(b.x+.5,height(b.x+.5,b.y+.5)+h/2,b.y+.5);largeBodies.setMatrixAt(idx,mat);largeBodies.setColorAt(idx,personColor.setHex(tint[b.kind]));mat.makeScale(.85,.24,.85);mat.setPosition(b.x+.5,height(b.x+.5,b.y+.5)+h+.10,b.y+.5);largeRoofs.setMatrixAt(idx,mat);largeRoofs.setColorAt(idx,personColor.setHex(b.kind==='park'?0x6f9367:b.kind==='home'?0x8d6151:0x65796b));idx++}largeBodies.count=largeRoofs.count=idx;largeBodies.instanceMatrix.needsUpdate=largeRoofs.instanceMatrix.needsUpdate=true;if(largeBodies.instanceColor)largeBodies.instanceColor.needsUpdate=true;if(largeRoofs.instanceColor)largeRoofs.instanceColor.needsUpdate=true}lastWorld=w;return}
    const active=new Set<number>();for(const b of w.buildings){if(!b.active)continue;active.add(b.id);const key=b.kind+':'+b.x+':'+b.y+':'+b.level;const prev=buildings.get(b.id);if(prev?.key===key)continue;if(prev){scene.remove(prev.object);disposeObject(prev.object)}const obj=house(b);obj.position.y=height(b.x+.5,b.y+.5);scene.add(obj);buildings.set(b.id,{object:obj,key})}
    for(const [id,v]of buildings)if(!active.has(id)){scene.remove(v.object);disposeObject(v.object);buildings.delete(id)}
